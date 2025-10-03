@@ -323,6 +323,12 @@
                 <h3>📝 Scrapa Webbsida</h3>
 
 
+                <!-- API Status -->
+                <div class="api-status" style="margin-bottom: 15px; padding: 10px; background: #f8f9fa; border-radius: 5px; font-size: 14px;">
+                    <strong>API Status:</strong> <span id="api-status">Ansluter...</span>
+                    <button type="button" onclick="testApiConnection()" style="margin-left: 10px; padding: 5px 10px; background: #007bff; color: white; border: none; border-radius: 3px; cursor: pointer;">Test API</button>
+                </div>
+
                 <!-- URL Input Form -->
                 <form id="scraperForm">
                     <div class="form-group">
@@ -333,10 +339,6 @@
                     <div class="form-group">
                         <label for="extractionType">🎯 Vad ska extraheras:</label>
                         <select id="extractionType">
-                            <option value="voice-ai">🎤 Voice AI Data (FAQ + Kontakt)</option>
-                            <option value="menu">🍽️ Meny & Priser</option>
-                            <option value="contact">📞 Kontaktinformation</option>
-                            <option value="hours">🕐 Öppettider</option>
                             <option value="all">📋 Allt (Full extraktion)</option>
                         </select>
                     </div>
@@ -403,55 +405,99 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <script>
-        let currentApiPort = 3001; // Will be detected dynamically
+        let currentApiPort = 3008; // Start with port 3008
         let socket = null;
 
         // Auto-detect API port and connect Socket.IO
         async function detectApiPort() {
-            const ports = [3001, 3002, 3003, 3004, 3006, 3007, 3008, 3009, 3010];
+            console.log('🔍 Starting API port detection...');
+            setStatus('loading', 'Ansluter till API...');
+
+            const ports = [3008, 3007, 3006, 3001, 3002, 3003, 3004, 3009, 3010];
             for (const port of ports) {
                 try {
+                    console.log(`Testing port ${port}...`);
                     const response = await fetch(`http://localhost:${port}/status`);
                     if (response.ok) {
                         currentApiPort = port;
-                        console.log(`API detected on port ${port}`);
+                        console.log(`✅ API detected on port ${port}`);
+
+                        // Update UI to show connection status
+                        setStatus('success', `Ansluten till API (port ${port})`);
+                        document.getElementById('api-status').textContent = `Port: ${port}`;
 
                         // Connect Socket.IO for real-time progress
                         if (socket) socket.disconnect();
+                        console.log(`🔌 Connecting Socket.IO to port ${port}...`);
                         socket = io(`http://localhost:${port}`);
 
+                        socket.on('connect', () => {
+                            console.log('✅ Socket.IO connected');
+                        });
+
+                        socket.on('disconnect', () => {
+                            console.log('❌ Socket.IO disconnected');
+                        });
+
                         socket.on('progress', (data) => {
+                            console.log('📋 Progress update:', data);
                             updateProgress(data);
                         });
 
-                        return;
+                        return true;
                     }
                 } catch (e) {
-                    // Port not available, try next
+                    console.log(`❌ Port ${port} failed:`, e.message);
                 }
             }
-            console.warn('No API port detected');
+            console.error('❌ No API port detected');
+            setStatus('error', 'Kan inte ansluta till API - kontrollera att servern kör');
+            return false;
         }
 
+        // Test API connection function
+        async function testApiConnection() {
+            console.log('🧪 Testing API connection...');
+            setStatus('loading', 'Testar API-anslutning...');
 
+            try {
+                const response = await fetch(`http://localhost:${currentApiPort}/status`);
+                if (response.ok) {
+                    const data = await response.json();
+                    console.log('✅ API test successful:', data);
+                    setStatus('success', `API fungerar! Service: ${data.service}`);
+                    document.getElementById('api-status').textContent = `Port ${currentApiPort} - Fungerar!`;
+                } else {
+                    console.error('❌ API test failed:', response.status);
+                    setStatus('error', `API test misslyckades: ${response.status}`);
+                }
+            } catch (error) {
+                console.error('❌ API test error:', error);
+                setStatus('error', `API test fel: ${error.message}`);
+                // Try to detect port again
+                await detectApiPort();
+            }
+        }
 
         // Main form handler
         document.getElementById('scraperForm').addEventListener('submit', async (e) => {
             e.preventDefault();
 
             const url = document.getElementById('url').value;
-            const extractionType = document.getElementById('extractionType').value;
 
             if (!url) {
                 alert('Ange en URL');
                 return;
             }
 
+            console.log(`🚀 Starting scrape for: ${url}`);
             showResults();
             clearProgress(); // Clear old progress messages
             setStatus('loading', 'Scrapar webbsida...');
 
             try {
+                console.log(`📡 Making API request to: http://localhost:${currentApiPort}/api/scrape`);
+
                 // Use the scraper with Socket.IO progress updates
                 const response = await fetch(`http://localhost:${currentApiPort}/api/scrape`, {
                     method: 'POST',
@@ -461,23 +507,28 @@
                     body: JSON.stringify({
                         urls: [url],
                         location: 'custom',
-                        type: extractionType === 'voice-ai' ? 'full' : extractionType
+                        type: 'all'  // Always use 'all' for full extraction
                     })
                 });
 
+                console.log(`📊 Response status: ${response.status}`);
                 const result = await response.json();
+                console.log('📋 Response data:', result);
 
                 if (response.ok) {
-                    setStatus('success', 'Scraping slutfört!');
-                    displayResults(result, extractionType);
+                    console.log('✅ Scraping successful!');
+                    setStatus('success', `Scraping slutfört! Mapp skapad: ${result.restaurant.directory}`);
+                    displayResults(result, 'voice-ai');
                     updateStats(result);
                 } else {
-                    setStatus('error', 'Scraping misslyckades');
+                    console.error('❌ Scraping failed:', result);
+                    setStatus('error', `Scraping misslyckades: ${result.error || 'Okänt fel'}`);
                     displayResults(result, 'error');
                 }
 
             } catch (error) {
-                setStatus('error', 'Anslutningsfel till scraper API');
+                console.error('❌ Network error:', error);
+                setStatus('error', `Anslutningsfel: ${error.message}`);
                 displayResults({ error: error.message }, 'error');
             }
         });
@@ -540,15 +591,13 @@
         // Update statistics
         function updateStats(data) {
             document.getElementById('statPages').textContent =
-                data.crawledPages ? data.crawledPages.toString() : '1';
+                data.stats?.pages?.toString() || data.crawledPages?.toString() || '1';
 
             document.getElementById('statFaqs').textContent =
-                data.knowledgeBase ? data.knowledgeBase.length.toString() : '0';
+                data.stats?.knowledge?.toString() || data.knowledgeBase?.length?.toString() || '0';
 
-            // Count words in extracted text
-            const wordCount = data.extractedContent && data.extractedContent.mainText ?
-                data.extractedContent.mainText.split(' ').length : 0;
-            document.getElementById('statWords').textContent = wordCount.toString();
+            document.getElementById('statWords').textContent =
+                data.stats?.words?.toString() || '0';
         }
 
         // Tab switching

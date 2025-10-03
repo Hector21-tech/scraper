@@ -7,6 +7,7 @@ import { ContentExtractor } from './extractor.js';
 import { KnowledgeBuilder } from './knowledge-builder.js';
 import { HealthChecker } from './utils/health-checker.js';
 import { HealthAPI } from './api/health-api.js';
+import { multiCLI, multiRestaurantCommands } from './multi-restaurant/index.js';
 
 console.log('🍽️ Torstens Voice AI Scraper');
 console.log('================================');
@@ -119,6 +120,13 @@ async function startScheduler() {
 
 async function main() {
   try {
+    // Multi-restaurant kommandon
+    if (multiRestaurantCommands[command]) {
+      const subCommand = args[1];
+      await multiRestaurantCommands[command](subCommand);
+      return;
+    }
+
     switch (command) {
       case 'status':
         await showStatus();
@@ -162,13 +170,28 @@ async function main() {
         process.stdin.resume();
         break;
 
+      case 'auto-scrape':
+        const url = args[1];
+        if (!url) {
+          console.log('❌ URL saknas!');
+          console.log('Användning: node src/index.js auto-scrape <URL>');
+          console.log('Exempel: node src/index.js auto-scrape https://restaurangmavi.se');
+          break;
+        }
+
+        const { AutoScraper } = await import('./auto-scraper.js');
+        const autoScraper = new AutoScraper();
+        console.log(`🍽️ Auto-scraping: ${url}`);
+        await autoScraper.scrapeUrl(url);
+        break;
+
       case 'help':
       case '--help':
       case '-h':
         console.log(`
 Användning: node src/index.js [kommando]
 
-Kommandon:
+SINGLE-RESTAURANT (original):
   start, schedule    Starta scheduler med health API (standard)
   update             Kör en komplett uppdatering
   crawl              Crawla endast webbsidor
@@ -177,14 +200,30 @@ Kommandon:
   status             Visa statusinformation med health check
   health             Kör health check och visa resultat
   api                Starta endast health API på port 3001
+
+MULTI-RESTAURANT (nytt):
+  multi-init         Initiera med exempel-restauranger (Torstens)
+  multi-load [fil]   Ladda restauranger från JSON-fil
+  multi-save [fil]   Spara restauranger till JSON-fil
+  multi-scrape-all   Scrapa alla registrerade restauranger
+  multi-scrape [slug] Scrapa en specifik restaurang
+  multi-status       Visa multi-restaurant system status
+  multi-list         Lista alla registrerade restauranger
+  multi-health       Health check för multi-restaurant system
+  multi-clean        Rensa all multi-restaurant data
+
   help               Visa denna hjälp
 
 Exempel:
+  # Original single-restaurant
   npm start                    # Starta scheduler med API
   npm run full-update          # Kör komplett uppdatering
-  node src/index.js status     # Visa status och health
-  node src/index.js health     # Kör health check
-  node src/index.js api        # Starta endast API
+
+  # Multi-restaurant
+  node src/index.js multi-init              # Initiera med Torstens exempel
+  node src/index.js multi-scrape-all        # Scrapa alla restauranger
+  node src/index.js multi-status            # Visa system status
+  node src/index.js multi-scrape torstens-angelholm  # Scrapa bara Ängelholm
         `);
         break;
 

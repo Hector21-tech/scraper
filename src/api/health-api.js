@@ -319,7 +319,7 @@ export class HealthAPI {
       res.json(presets);
     });
 
-    // Web scraping endpoint for the interface
+    // Web scraping endpoint for the interface - NEW AUTO-SCRAPER VERSION
     this.app.post('/api/scrape', async (req, res) => {
       try {
         const { urls, location, type } = req.body;
@@ -328,142 +328,76 @@ export class HealthAPI {
           return res.status(400).json({ error: 'URLs are required' });
         }
 
-        this.logger.info('Web scraping requested', { urls, location, type });
+        const firstUrl = urls[0];
+        this.logger.info('Auto-scraping requested from web interface', { url: firstUrl, location, type });
 
         // Emit progress updates via Socket.IO
         this.io.emit('progress', {
           status: 'starting',
-          message: 'Startar scraping...'
+          message: 'Startar auto-scraping...'
         });
 
-        // Use the single URL scraper for now - we can enhance this later
-        const firstUrl = urls[0];
-        const extractionType = type === 'menu' ? 'menu' : 'voice-ai';
+        // Import the new AutoScraper
+        const { AutoScraper } = await import('../auto-scraper.js');
 
-        // Import modules dynamically to avoid circular dependencies
-        const { TorstensCrawler } = await import('../crawler.js');
-        const { ContentExtractor } = await import('../extractor.js');
-        const { KnowledgeBuilder } = await import('../knowledge-builder.js');
-
-        // Step 1: Crawl the URL
-        this.io.emit('progress', {
-          status: 'crawling',
-          message: `Crawlar ${firstUrl}...`
+        // Create AutoScraper with progress callback for Socket.IO updates
+        const autoScraper = new AutoScraper((progress) => {
+          this.io.emit('progress', progress);
         });
 
-        const crawler = new TorstensCrawler();
-        const crawledData = await crawler.crawlPage(firstUrl);
+        // Run the auto-scraper with full multi-location support
+        const result = await autoScraper.scrapeUrl(firstUrl);
 
-        if (crawledData.failed) {
-          this.io.emit('progress', {
-            status: 'error',
-            message: `Fel vid crawling: ${crawledData.error}`
-          });
-          return res.status(400).json({
-            error: 'Failed to crawl URL',
-            details: crawledData.error
-          });
-        }
-
-        // Step 2: Extract content
-        this.io.emit('progress', {
-          status: 'extracting',
-          message: 'Extraherar innehåll...'
-        });
-
-        const extractor = new ContentExtractor();
-        const extractedContent = extractor.extractTextFromHtml(crawledData.html);
-
-        // Step 3: Generate knowledge base if requested
-        let knowledgeBase = [];
-        if (extractionType === 'voice-ai') {
-          this.io.emit('progress', {
-            status: 'generating',
-            message: 'Genererar Voice AI knowledge base...'
-          });
-
-          const knowledgeBuilder = new KnowledgeBuilder();
-
-          // Create mock data structure
-          const mockData = {
-            content: [{
-              url: firstUrl,
-              title: extractedContent.title,
-              mainText: extractedContent.mainText,
-              menuItems: extractedContent.menuItems,
-              allergens: extractor.extractAllergens(extractedContent.mainText)
-            }],
-            menus: extractedContent.menuItems.length > 0 ? [{
-              source: firstUrl,
-              items: extractedContent.menuItems
-            }] : [],
-            contact: [],
-            hours: []
-          };
-
-          // Extract contact and hours if available
-          const contact = extractor.extractContact(extractedContent.mainText);
-          const hours = extractor.extractHours(extractedContent.mainText);
-
-          if (contact) {
-            mockData.contact.push({ source: firstUrl, contact });
-          }
-          if (hours) {
-            mockData.hours.push({ source: firstUrl, hours });
-          }
-
-          // Generate FAQ
-          const faqs = knowledgeBuilder.generateFAQs(mockData);
-
-          // Create knowledge base entries
-          faqs.forEach(faq => {
-            knowledgeBase.push({
-              id: knowledgeBuilder.generateId(faq.q, 'faq'),
-              type: 'qa',
-              q: faq.q,
-              a: faq.a,
-              tags: faq.tags || [],
-              priority: faq.priority || 'medium'
-            });
-          });
-        }
-
+        // Return result for web interface (compatible format)
         const sessionId = Date.now().toString();
-        const result = {
-          sessionId,
+        const knowledgeBase = result.knowledge.map(item => ({
+          id: item.id,
+          type: 'qa',
+          q: item.question,
+          a: item.answer,
+          tags: item.tags || [],
+          location: item.location
+        }));
+
+        // Calculate total words for display
+        const totalWords = knowledgeBase.reduce((total, item) => {
+          return total + (item.q?.split(' ').length || 0) + (item.a?.split(' ').length || 0);
+        }, 0);
+
+        const responseData = {
+          sessionId: sessionId,
+          restaurant: {
+            slug: result.slug,
+            name: result.info.name,
+            directory: `restaurants/${result.slug}/`
+          },
           stats: {
             pages: 1,
             knowledge: knowledgeBase.length,
-            contacts: extractedContent.contact ? 1 : 0,
-            menus: extractedContent.menuItems.length > 0 ? 1 : 0
+            contacts: result.info.phone ? 1 : 0,
+            menus: result.info.menu?.length || 0,
+            words: totalWords
           },
-          extractedContent,
-          knowledgeBase,
+          extractedContent: {
+            title: result.info.name,
+            mainText: `Auto-generated content for ${result.info.name}`,
+            menuItems: result.info.menu || [],
+            contact: result.info.phone || result.info.email ? {
+              phone: result.info.phone,
+              email: result.info.email,
+              address: result.info.address
+            } : null
+          },
+          knowledgeBase: knowledgeBase,
+          files: {
+            info: `restaurants/${result.slug}/info.json`,
+            knowledge: `restaurants/${result.slug}/knowledge.jsonl`,
+            report: `restaurants/${result.slug}/report.txt`
+          },
           url: firstUrl
         };
 
-        // Store session data for downloads
-        this.sessionData.set(sessionId, result);
-
-        // Also save to temp files for persistence
-        try {
-          await fs.writeFile(`temp/${sessionId}_data.json`, JSON.stringify(result, null, 2));
-          if (knowledgeBase.length > 0) {
-            const knowledgeLines = knowledgeBase.map(item => JSON.stringify(item)).join('\n');
-            await fs.writeFile(`temp/${sessionId}_knowledge.jsonl`, knowledgeLines);
-          }
-        } catch (saveError) {
-          this.logger.warn('Could not save session files', { error: saveError.message });
-        }
-
-        // Send completion signal via Socket.IO
-        this.io.emit('progress', {
-          status: 'completed',
-          message: `Scraping klar! ${knowledgeBase.length} FAQ-poster genererade.`,
-          stats: result.stats
-        });
-
-        res.json(result);
+        res.json(responseData);
 
       } catch (error) {
         this.logger.error('Web scraping error', {

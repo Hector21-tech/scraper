@@ -29,17 +29,142 @@ export class ContentExtractor {
       h2s: $('h2').map((i, el) => $(el).text().trim()).get(),
       h3s: $('h3').map((i, el) => $(el).text().trim()).get(),
       mainText: $('main').text() || $('body').text() || $.text(),
-      menuItems: $('.menu-item, .dish, .food-item, .meny-item').map((i, el) => ({
-        title: $(el).find('h3, h4, .title, .name').first().text().trim(),
-        description: $(el).find('p, .description, .desc').first().text().trim(),
-        price: this.extractPrice($(el).text())
-      })).get().filter(item => item.title),
+      menuItems: this.extractMenuItems($),
       prices: this.extractAllPrices($),
       links: $('a[href]').map((i, el) => ({
         text: $(el).text().trim(),
         href: $(el).attr('href')
       })).get().filter(link => link.text && link.href)
     };
+  }
+
+  extractMenuItems($) {
+    const menuItems = [];
+
+    // Försök 1: Vanliga CSS-klasser för meny
+    const basicSelectors = $('.menu-item, .dish, .food-item, .meny-item, .menu-entry, .plate, .course');
+    if (basicSelectors.length > 0) {
+      basicSelectors.each((i, el) => {
+        const $el = $(el);
+        const item = this.parseMenuItem($el);
+        if (item && item.title) {
+          menuItems.push(item);
+        }
+      });
+    }
+
+    // Försök 2: Leta efter text-mönster med priser
+    if (menuItems.length === 0) {
+      const allText = $('body').text();
+      const menuPatterns = [
+        // "Flygande Jakob 159 kr"
+        /([A-ZÅÄÖ][a-zåäöé\s]+(?:[a-z]+))\s+(\d{2,4})\s*(?:kr|:-|SEK)/g,
+        // "Köttbullar med potatismos - 125:-"
+        /([A-ZÅÄÖ][a-zåäöé\s]+(?:med|på|i|av)\s+[a-zåäöé\s]+)\s*[-–—]\s*(\d{2,4})\s*(?:kr|:-|SEK)/g,
+        // Text mellan h3/h4 och pris
+        /([A-ZÅÄÖ][a-zåäöé\s,\.]{10,60})\s+(\d{2,4})\s*(?:kr|:-|SEK)/g
+      ];
+
+      for (const pattern of menuPatterns) {
+        const matches = allText.matchAll(pattern);
+        for (const match of matches) {
+          const title = match[1].trim();
+          const price = parseInt(match[2]);
+
+          // Filtrera bort uppenbart ej-maträtter
+          if (this.isLikelyFoodItem(title) && price >= 50 && price <= 800) {
+            menuItems.push({
+              title: title,
+              description: '',
+              price: price
+            });
+          }
+        }
+      }
+    }
+
+    // Försök 3: Hitta meny via strukturerad HTML (lista med h3+p+pris)
+    if (menuItems.length === 0) {
+      $('h3, h4, h5').each((i, el) => {
+        const $el = $(el);
+        const title = $el.text().trim();
+
+        if (title.length > 3 && this.isLikelyFoodItem(title)) {
+          const $next = $el.next();
+          let description = '';
+          let price = null;
+
+          // Leta efter beskrivning i nästa element
+          if ($next.is('p, div, span')) {
+            const nextText = $next.text().trim();
+            price = this.extractPrice(nextText);
+            if (!price) {
+              description = nextText;
+              // Leta efter pris i nästa element efter beskrivning
+              price = this.extractPrice($next.next().text());
+            }
+          } else {
+            // Leta efter pris direkt efter titel
+            price = this.extractPrice($el.text() + ' ' + $next.text());
+          }
+
+          if (title && (price || description)) {
+            menuItems.push({
+              title: title,
+              description: description,
+              price: price
+            });
+          }
+        }
+      });
+    }
+
+    return menuItems.slice(0, 20); // Max 20 items för att undvika spam
+  }
+
+  parseMenuItem($el) {
+    return {
+      title: $el.find('h3, h4, h5, .title, .name, .dish-name').first().text().trim() ||
+             $el.contents().first().text().trim(),
+      description: $el.find('p, .description, .desc, .dish-desc').first().text().trim(),
+      price: this.extractPrice($el.text())
+    };
+  }
+
+  isLikelyFoodItem(text) {
+    if (!text || text.length < 3) return false;
+
+    // Kända maträtter och ingredienser
+    const foodKeywords = [
+      'kött', 'kyckling', 'fisk', 'pasta', 'pizza', 'sallad', 'soppa', 'räkor', 'lax',
+      'biff', 'fläsk', 'lamm', 'oxfilé', 'entrecôte', 'schnitzel', 'kotlett',
+      'potatis', 'ris', 'sås', 'grädde', 'ost', 'tomat', 'lök', 'vitlök',
+      'med', 'och', 'på', 'i', 'av', 'till', 'serveras', 'innehåller',
+      'grillad', 'stekt', 'kokt', 'bakad', 'marinerad', 'rökt'
+    ];
+
+    // Vanliga svenska rätter
+    const dishNames = [
+      'köttbullar', 'kalops', 'pytt', 'schnitzel', 'wallenbergare', 'janssons',
+      'flygande jakob', 'toast skagen', 'gravlax', 'köttfärssås', 'carbonara',
+      'bolognese', 'margherita', 'hawaiian', 'caesarsallad', 'räksallad'
+    ];
+
+    const lowerText = text.toLowerCase();
+
+    // Kolla om texten innehåller matrelaterade ord
+    const hasFood = foodKeywords.some(keyword => lowerText.includes(keyword)) ||
+                   dishNames.some(dish => lowerText.includes(dish));
+
+    // Undvik icke-mat text
+    const excludeKeywords = [
+      'öppettider', 'telefon', 'adress', 'email', 'webbsida', 'följ oss',
+      'kontakt', 'boka', 'reservation', 'om oss', 'hitta hit', 'parkering'
+    ];
+
+    const hasExcludes = excludeKeywords.some(keyword => lowerText.includes(keyword));
+
+    return hasFood && !hasExcludes;
   }
 
   extractPrice(text) {
@@ -61,60 +186,226 @@ export class ContentExtractor {
   }
 
   extractHours(text) {
-    const hoursPattern = /(?:måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|mån|tis|ons|tor|fre|lör|sön)[\s\-:]*(\d{1,2}[\.:]\d{2}[\s\-]+\d{1,2}[\.:]\d{2})/gi;
-    const matches = text.match(hoursPattern);
-
-    if (!matches) return null;
-
     const hours = {};
     const dayMapping = {
-      'måndag': 'mon', 'mån': 'mon',
-      'tisdag': 'tue', 'tis': 'tue',
-      'onsdag': 'wed', 'ons': 'wed',
-      'torsdag': 'thu', 'tor': 'thu',
-      'fredag': 'fri', 'fre': 'fri',
-      'lördag': 'sat', 'lör': 'sat',
-      'söndag': 'sun', 'sön': 'sun'
+      'måndag': 'monday', 'mån': 'monday', 'mon': 'monday',
+      'tisdag': 'tuesday', 'tis': 'tuesday', 'tue': 'tuesday',
+      'onsdag': 'wednesday', 'ons': 'wednesday', 'wed': 'wednesday',
+      'torsdag': 'thursday', 'tor': 'thursday', 'thu': 'thursday',
+      'fredag': 'friday', 'fre': 'friday', 'fri': 'friday',
+      'lördag': 'saturday', 'lör': 'saturday', 'sat': 'saturday',
+      'söndag': 'sunday', 'sön': 'sunday', 'sun': 'sunday'
     };
 
-    matches.forEach(match => {
-      const lowerMatch = match.toLowerCase();
-      for (const [swedish, english] of Object.entries(dayMapping)) {
-        if (lowerMatch.includes(swedish)) {
-          const timeMatch = match.match(/(\d{1,2}[\.:]\d{2}[\s\-]+\d{1,2}[\.:]\d{2})/);
-          if (timeMatch) {
-            hours[english] = timeMatch[1].replace(/[\s\-]+/, '-').replace(/\./g, ':');
+    // Förbättrade mönster för svenska öppettider
+    const hoursPatterns = [
+      // Måndag: 11:30-22:00, Måndag 11.30-22.00
+      /(?:måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|mån|tis|ons|tor|fre|lör|sön)[\s\-:]*(\d{1,2}[\.:]\d{2}[\s\-–—]+\d{1,2}[\.:]\d{2})/gi,
+      // Måndag-fredag: 11:30-22:00
+      /(måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|mån|tis|ons|tor|fre|lör|sön)[\s\-–—]+(måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|mån|tis|ons|tor|fre|lör|sön)[\s\-:]*(\d{1,2}[\.:]\d{2}[\s\-–—]+\d{1,2}[\.:]\d{2})/gi,
+      // "Öppet: Måndag 11:30-22:00"
+      /(?:öppet|öppettider|opening hours)[:\s]*.*?(måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|mån|tis|ons|tor|fre|lör|sön)[\s\-:]*(\d{1,2}[\.:]\d{2}[\s\-–—]+\d{1,2}[\.:]\d{2})/gi,
+      // Stängt patterns
+      /(måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|mån|tis|ons|tor|fre|lör|sön)[\s\-:]*(?:stängt|closed)/gi
+    ];
+
+    // Leta efter öppettider med alla mönster
+    for (const pattern of hoursPatterns) {
+      const matches = text.matchAll(pattern);
+      for (const match of matches) {
+        // Hantera range (måndag-fredag)
+        if (match[3]) {
+          const startDay = match[1].toLowerCase();
+          const endDay = match[2].toLowerCase();
+          const timeString = match[3];
+
+          const startDayEn = dayMapping[startDay];
+          const endDayEn = dayMapping[endDay];
+
+          if (startDayEn && endDayEn) {
+            const dayOrder = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+            const startIndex = dayOrder.indexOf(startDayEn);
+            const endIndex = dayOrder.indexOf(endDayEn);
+
+            for (let i = startIndex; i <= endIndex; i++) {
+              const normalizedTime = this.normalizeTime(timeString);
+              if (normalizedTime) {
+                hours[dayOrder[i]] = normalizedTime;
+              }
+            }
           }
-          break;
+        }
+        // Hantera enskilda dagar
+        else if (match[1] && match[2]) {
+          const day = match[1].toLowerCase();
+          const timeString = match[2];
+          const dayEn = dayMapping[day];
+
+          if (dayEn) {
+            if (timeString.toLowerCase().includes('stängt') || timeString.toLowerCase().includes('closed')) {
+              hours[dayEn] = 'closed';
+            } else {
+              const normalizedTime = this.normalizeTime(timeString);
+              if (normalizedTime) {
+                hours[dayEn] = normalizedTime;
+              }
+            }
+          }
+        }
+        // Hantera stängt-mönster
+        else if (match[1] && match[0].toLowerCase().includes('stängt')) {
+          const day = match[1].toLowerCase();
+          const dayEn = dayMapping[day];
+          if (dayEn) {
+            hours[dayEn] = 'closed';
+          }
         }
       }
-    });
+    }
 
     return Object.keys(hours).length > 0 ? hours : null;
+  }
+
+  // Hjälpmetod för att normalisera tidsformat
+  normalizeTime(timeString) {
+    if (!timeString) return null;
+
+    // 11.30-22.00 → 11:30–22:00
+    // 11:30 - 22:00 → 11:30–22:00
+    let normalized = timeString
+      .replace(/\./g, ':')
+      .replace(/[\s\-–—]+/g, '–')
+      .trim();
+
+    // Validera tidsformat
+    if (/^\d{1,2}:\d{2}–\d{1,2}:\d{2}$/.test(normalized)) {
+      return normalized;
+    }
+
+    return null;
   }
 
   extractContact(text) {
     const contact = {};
 
-    // Telefonnummer
-    const phoneMatch = text.match(/(?:tel|telefon)[:\s]*([0-9\s\-\+\(\)]{8,})/i);
-    if (phoneMatch) {
-      contact.phone = phoneMatch[1].trim();
+    // Telefonnummer - förbättrade mönster för svenska nummer
+    const phonePatterns = [
+      // +46 42-236212, +46 42 236212
+      /\+46[\s\-]?(?:\d{1,3}[\s\-]?)?\d{2,3}[\s\-]?\d{2,4}[\s\-]?\d{2,4}/g,
+      // 042-236212, 042 236212
+      /0\d{2,3}[\s\-]?\d{2,4}[\s\-]?\d{2,4}/g,
+      // Med prefix tel/telefon: tel: 042-236212
+      /(?:tel|telefon|phone)[:\s]*([+]?[\d\s\-\(\)]{8,})/gi,
+      // Generella mönster
+      /(?:^|\s)([+]?[\d\s\-\(\)]{8,15})(?:\s|$)/g
+    ];
+
+    for (const pattern of phonePatterns) {
+      const matches = text.matchAll(pattern);
+      for (const match of matches) {
+        const phone = (match[1] || match[0]).trim();
+        // Validera att det ser ut som ett telefonnummer
+        if (phone && /[\d\+]/.test(phone) && phone.replace(/[^\d]/g, '').length >= 7) {
+          contact.phone = phone;
+          break;
+        }
+      }
+      if (contact.phone) break;
     }
 
-    // Email
-    const emailMatch = text.match(/([a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
-    if (emailMatch) {
-      contact.email = emailMatch[1];
+    // Email - förbättrat mönster
+    const emailPatterns = [
+      /([a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g,
+      /(?:email|e-post|kontakt)[:\s]*([a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi
+    ];
+
+    for (const pattern of emailPatterns) {
+      const match = text.match(pattern);
+      if (match) {
+        contact.email = match[1] || match[0];
+        break;
+      }
     }
 
-    // Adress (enkel matching)
-    const addressMatch = text.match(/([A-ZÅÄÖ][a-zåäö\s]+\s+\d+[a-zA-Z]?,?\s*\d{3}\s*\d{2}\s+[A-ZÅÄÖ][a-zåäö]+)/);
-    if (addressMatch) {
-      contact.address = addressMatch[1].trim();
+    // Adress - förbättrade mönster för svenska adresser
+    const addressPatterns = [
+      // Storgatan 9, 262 32 Ängelholm
+      /([A-ZÅÄÖ][a-zåäö\s]+\s+\d+[a-zA-Z]?,?\s*\d{3}\s*\d{2}\s+[A-ZÅÄÖ][a-zåäö]+)/g,
+      // Böösa Backe 6, 263 61 Viken
+      /([A-ZÅÄÖÜ][a-zåäöü\s]+\s+\d+[a-zA-Z]?,?\s*\d{3}\s*\d{2}\s+[A-ZÅÄÖÜ][a-zåäöü]+)/g,
+      // Gatunamn Nummer, Postnummer Stad
+      /([A-ZÅÄÖÜ][a-zåäöüé\s]+\d+[a-zA-Z]?,?\s*\d{3}\s?\d{2}\s+[A-ZÅÄÖÜ][a-zåäöü]+)/g
+    ];
+
+    for (const pattern of addressPatterns) {
+      const match = text.match(pattern);
+      if (match) {
+        contact.address = match[1].trim();
+        break;
+      }
     }
 
     return Object.keys(contact).length > 0 ? contact : null;
+  }
+
+  extractAddress(text) {
+    const addressPatterns = [
+      // Fullständig svensk adress: "Storgatan 9, 262 32 Ängelholm"
+      /([A-ZÅÄÖÜ][a-zåäöü\s]+\s+\d+[a-zA-Z]?,?\s*\d{3}\s*\d{2}\s+[A-ZÅÄÖÜ][a-zåäöü]+)/g,
+      // Med "Backe": "Böösa Backe 6, 263 61 Viken"
+      /([A-ZÅÄÖÜ][a-zåäöüé\s]+\s+\d+[a-zA-Z]?,?\s*\d{3}\s*\d{2}\s+[A-ZÅÄÖÜ][a-zåäöü]+)/g,
+      // Adress med prefix: "Adress: Storgatan 9, 262 32 Ängelholm"
+      /(?:adress|address|besöksadress|postadress)[:\s]*([A-ZÅÄÖÜ][a-zåäöüé\s]+\d+[a-zA-Z]?,?\s*\d{3}\s?\d{2}\s+[A-ZÅÄÖÜ][a-zåäöü]+)/gi,
+      // Gatuadress utan postnummer: "Storgatan 9, Ängelholm"
+      /([A-ZÅÄÖÜ][a-zåäöü\s]+\s+\d+[a-zA-Z]?,?\s+[A-ZÅÄÖÜ][a-zåäöü]+)/g
+    ];
+
+    for (const pattern of addressPatterns) {
+      const matches = text.matchAll(pattern);
+      for (const match of matches) {
+        const address = (match[1] || match[0]).trim();
+
+        // Validera att det ser ut som en svensk adress
+        if (this.isValidSwedishAddress(address)) {
+          return {
+            full: address,
+            street: this.extractStreet(address),
+            postalCode: this.extractPostalCode(address),
+            city: this.extractCity(address)
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  isValidSwedishAddress(address) {
+    if (!address || address.length < 10) return false;
+
+    // Måste innehålla siffror (gatunummer eller postnummer)
+    if (!/\d/.test(address)) return false;
+
+    // Undvik uppenbart ej-adresser
+    const excludes = ['telefon', 'email', 'öppet', 'stängt', 'pris', 'kr', 'meny'];
+    const lowerAddress = address.toLowerCase();
+
+    return !excludes.some(exclude => lowerAddress.includes(exclude));
+  }
+
+  extractStreet(address) {
+    const streetMatch = address.match(/^([A-ZÅÄÖÜ][a-zåäöüé\s]+\s+\d+[a-zA-Z]?)/);
+    return streetMatch ? streetMatch[1].trim() : null;
+  }
+
+  extractPostalCode(address) {
+    const postalMatch = address.match(/(\d{3}\s?\d{2})/);
+    return postalMatch ? postalMatch[1].replace(/\s/, ' ') : null;
+  }
+
+  extractCity(address) {
+    const cityMatch = address.match(/\d{3}\s?\d{2}\s+([A-ZÅÄÖÜ][a-zåäöü]+)/);
+    return cityMatch ? cityMatch[1].trim() : null;
   }
 
   extractAllergens(text) {
